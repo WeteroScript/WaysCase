@@ -1,5 +1,4 @@
 import { presentGift } from './lib/gift-art.mjs';
-import { startKeyboard, adminCallbackView } from './lib/telegram-admin.mjs';
 import { getMarket } from './lib/market.mjs';
 import { trade, sellBatch } from './lib/trades.mjs';
 import { buildCases, gifts, draw } from './lib/catalog.mjs';
@@ -15,7 +14,6 @@ const DATA_DIR = process.env.DATA_DIR || path.join(APP_DIR, 'data');
 const DB_FILE = path.join(DATA_DIR, 'wayscase-state.json');
 const PORT = Number.parseInt(process.env.PORT || '3000', 10);
 const BOT_TOKEN = (process.env.BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || '').trim().replace(/^["']|["']$/g, '');
-const BOT_OWNER_ID = (process.env.BOT_OWNER_ID || '').trim();
 const DEFAULT_WEBAPP_URL = 'https://bot-1794953284-8098-weterochina.bothost.tech/';
 function resolveWebAppUrl() {
   const configured = (process.env.WEBAPP_URL || DEFAULT_WEBAPP_URL).trim().replace(/^["']|["']$/g, '');
@@ -272,7 +270,9 @@ async function sendTelegramMessage(message) {
     await telegramApi('sendMessage', {
       chat_id: chatId,
       text: 'Кейсы и подарки за игровые Stars.',
-      reply_markup: startKeyboard(message, WEBAPP_URL, BOT_OWNER_ID),
+      reply_markup: {
+        inline_keyboard: [[{ text: 'Открыть WaysCase', web_app: { url: WEBAPP_URL } }]],
+      },
       disable_web_page_preview: true,
     });
     log('info', 'Successfully replied to /start', 'chat_id=' + chatId);
@@ -281,25 +281,6 @@ async function sendTelegramMessage(message) {
       chat_id: chatId,
       text: 'Чтобы открыть WaysCase, отправь /start и нажми кнопку приложения.',
     });
-  }
-}
-
-async function handleAdminCallback(query) {
-  const view = adminCallbackView(query, WEBAPP_URL, BOT_OWNER_ID, telegramStatus, {
-    port: server.address()?.port ?? PORT,
-    uptimeSeconds: Math.floor(process.uptime()),
-    memoryMiB: Math.round(process.memoryUsage().rss / 1024 / 1024),
-  });
-  if (!view) return;
-  if (view.denied) {
-    await telegramApi('answerCallbackQuery', { callback_query_id: query.id, text: 'Нет доступа', show_alert: true });
-    return;
-  }
-  await telegramApi('answerCallbackQuery', { callback_query_id: query.id });
-  try {
-    await telegramApi('editMessageText', view);
-  } catch (error) {
-    if (!(error.telegramCode === 400 && /message is not modified/i.test(error.message))) throw error;
   }
 }
 
@@ -324,18 +305,10 @@ async function runTelegramPolling() {
     log('info', 'Telegram long polling started', 'timeout=25s');
     while (true) {
       try {
-        const updates = await telegramApi('getUpdates', { offset, timeout: 25, allowed_updates: ['message', 'callback_query'] }, 40000);
+        const updates = await telegramApi('getUpdates', { offset, timeout: 25, allowed_updates: ['message'] }, 40000);
         failures = 0;
         for (const update of updates) {
           offset = update.update_id + 1;
-          if (update.callback_query) {
-            try {
-              await handleAdminCallback(update.callback_query);
-            } catch (error) {
-              log('error', 'Telegram callback handler failed', error.message);
-            }
-            continue;
-          }
           if (!update.message) continue;
           log('info', 'Received Telegram message', 'update_id=' + update.update_id + ' command=' + (update.message.text || '').split(/\s/, 1)[0]);
           try {

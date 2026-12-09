@@ -285,7 +285,11 @@ async function sendTelegramMessage(message) {
 }
 
 async function handleAdminCallback(query) {
-  const view = adminCallbackView(query, WEBAPP_URL, BOT_OWNER_ID, telegramStatus);
+  const view = adminCallbackView(query, WEBAPP_URL, BOT_OWNER_ID, telegramStatus, {
+    port: server.address()?.port ?? PORT,
+    uptimeSeconds: Math.floor(process.uptime()),
+    memoryMiB: Math.round(process.memoryUsage().rss / 1024 / 1024),
+  });
   if (!view) return;
   if (view.denied) {
     await telegramApi('answerCallbackQuery', { callback_query_id: query.id, text: 'Нет доступа', show_alert: true });

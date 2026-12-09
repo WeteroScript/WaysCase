@@ -92,6 +92,15 @@ test('owner panel: /adm, MassReg start/stop, JSON delivery, settings limits', { 
   pushText('/adm');
   await sleep(700);
   assert.match(lastText(), /Black Russia/);
+  // A command must answer with a fresh message, never by rewriting an old one.
+  const commandReply = [...calls].reverse().find(call => call.method === 'editMessageText' || call.method === 'sendMessage');
+  assert.equal(commandReply.method, 'sendMessage', '/adm replies with a new message');
+  const messagesAfterFirst = calls.filter(call => call.method === 'sendMessage').length;
+  pushText('/start');
+  await sleep(700);
+  assert.equal(calls.filter(call => call.method === 'sendMessage').length, messagesAfterFirst + 1,
+    '/start sends another new message');
+  assert.match(lastText(), /Black Russia/);
 
   pushCallback('br:accounts');
   await sleep(500);

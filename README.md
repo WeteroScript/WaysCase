@@ -52,6 +52,9 @@ Panel sections:
   `Nick_Name Pass Nick_Name Pass`; each account logs in, skips the tutorial if
   it is present, and every 10 minutes takes one small 2–4 m step in the
   character's own forward/back/left/right direction and writes `!` to chat.
+- **Database writes** are serialised through `lib/br-atomic.mjs`: one writer at
+  a time, a unique temp file per write and an atomic rename, so parallel saves
+  (for example «Остановить всех» stopping several bots) cannot collide.
 - **MassReg**: IP and port, then registers accounts one at a time. Each
   worker exits as soon as the server accepts the registration; the account is
   saved immediately and the next one starts only after that. The message

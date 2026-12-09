@@ -1,6 +1,7 @@
 import { presentGift } from './lib/gift-art.mjs';
 import { BrSupervisor } from './lib/br-supervisor.mjs';
 import { MassReg } from './lib/br-massreg.mjs';
+import { serializeWrites, writeFileAtomic } from './lib/br-atomic.mjs';
 import { BrPanel } from './lib/br-panel.mjs';
 import { blankBots, upsertAccount } from './lib/br-store.mjs';
 import { installBrRuntime, brRuntime } from './lib/br-runtime.mjs';
@@ -8,7 +9,7 @@ import { getMarket } from './lib/market.mjs';
 import { trade, sellBatch } from './lib/trades.mjs';
 import { buildCases, gifts, draw } from './lib/catalog.mjs';
 import http from 'node:http';
-import { readFile, stat, mkdir, writeFile, rename } from 'node:fs/promises';
+import { readFile, stat, mkdir, rename } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHmac, timingSafeEqual, randomUUID } from 'node:crypto';
@@ -101,10 +102,11 @@ async function loadDatabase() {
     + ' brAccounts=' + database.br.accounts.length);
 }
 
+// All writes are serialised: one writer, one unique temp file, atomic rename.
+// The last snapshot passed wins, which is always a superset of earlier ones.
 async function persistDatabase(snapshot = database) {
-  const tempFile = DB_FILE + '.tmp';
-  await writeFile(tempFile, JSON.stringify(snapshot), { encoding: 'utf8', mode: 0o600 });
-  await rename(tempFile, DB_FILE);
+  const payload = JSON.stringify(snapshot);
+  return serializeWrites(() => writeFileAtomic(DB_FILE, payload, { encoding: 'utf8', mode: 0o600 }));
 }
 
 async function mutateDatabase(mutator) {

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import http from 'node:http';
@@ -46,6 +46,18 @@ test('owner panel: /adm, MassReg start/stop, JSON delivery, settings limits', { 
   t.after(() => fake.close());
 
   const dir = await mkdtemp(join(tmpdir(), 'wayscase-panel-'));
+  // Six idle bots are seeded before the server starts, so «Остановить всех»
+  // really stops several bots and triggers several database saves at once.
+  const seedBots = {};
+  for (let id = 90; id < 96; id += 1) {
+    seedBots[id] = {
+      id, nick: 'Stop_' + id, password: '123456', ip: '127.0.0.1', port: 1,
+      mode: 'keepalive', state: 'stopped', pid: null, restarts: 0, runDir: null,
+    };
+  }
+  await import('node:fs/promises').then(fs => fs.writeFile(join(dir, 'wayscase-state.json'), JSON.stringify({
+    version: 1, users: {}, br: { supervisor: { bots: seedBots, nextId: 100, batch: null } },
+  })));
   const preload = join(dir, 'preload.mjs');
   await import('node:fs/promises').then(fs => fs.writeFile(preload, `
     const real = globalThis.fetch;
@@ -157,6 +169,20 @@ test('owner panel: /adm, MassReg start/stop, JSON delivery, settings limits', { 
   pushCallback('br:status');
   await sleep(500);
   assert.match(lastText(), /Статус ботов/);
+
+  // «Остановить всех» with several bots: every stop saved the database at the
+  // same time and used to fail with ENOENT on wayscase-state.json.tmp.
+  const beforeStopAll = calls.length;
+  pushCallback('br:stopall');
+  await sleep(4000);
+  const stopAllText = calls.slice(beforeStopAll)
+    .filter(call => call.method === 'editMessageText' || call.method === 'sendMessage')
+    .map(call => String(call.payload.text)).join('\n');
+  assert.ok(!/Не удалось выполнить действие/.test(stopAllText), 'stop all reports no error: ' + stopAllText);
+  assert.match(stopAllText, /Остановлено ботов/);
+  const afterStopAll = JSON.parse(await readFile(join(dir, 'wayscase-state.json'), 'utf8'));
+  assert.ok(Object.values(afterStopAll.br.supervisor.bots)
+    .filter(entry => entry.id >= 90).every(entry => entry.state === 'stopped'), 'all bots stopped');
 
   // Non-owner updates never reach the panel.
   pending.push({ update_id: 2, message: { message_id: ++messageId, chat: { id: 999, type: 'private' }, from: { id: 999 }, text: '/adm' } });

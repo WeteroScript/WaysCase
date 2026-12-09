@@ -99,6 +99,56 @@ class EngineHelpers(unittest.TestCase):
             self.assertIsNone(engine.override_value())
 
 
+class TutorialDialog(unittest.TestCase):
+    """The «Управление заданием» list must be answered in any client language."""
+
+    def test_portuguese_dialog_from_screenshot(self):
+        dialog = {
+            "dialog_id": 12, "dialog_style": 2, "dialog_title": "Gerenciamento da tarefa",
+            "dialog_info": "1. Reiniciar missão do checkpoint\n2. Interromper conclusão",
+            "dialog_button1": "Selecionar", "dialog_button2": "Fechar",
+        }
+        self.assertEqual(tutorial.dialog_rows(dialog),
+                         ["1. Reiniciar missão do checkpoint", "2. Interromper conclusão"])
+        self.assertEqual(tutorial.tutorial_dialog_choice(dialog), 1)
+
+    def test_russian_dialog(self):
+        dialog = {
+            "dialog_id": 12, "dialog_style": 2, "dialog_title": "Управление заданием",
+            "dialog_info": "1. Перезапустить задание с checkpoint\n2. Прервать задание",
+            "dialog_button1": "Выбрать", "dialog_button2": "Закрыть",
+        }
+        self.assertEqual(tutorial.tutorial_dialog_choice(dialog), 1)
+
+    def test_never_presses_teaching_rows_or_other_dialogs(self):
+        restart_only = {"dialog_id": 4, "dialog_style": 2, "dialog_title": "Управление заданием",
+                        "dialog_info": "1. Перезапустить задание с checkpoint", "dialog_button1": "Выбрать"}
+        self.assertEqual(tutorial.tutorial_dialog_choice(restart_only), 0)
+        shop = {"dialog_id": 9, "dialog_style": 2, "dialog_title": "Магазин",
+                "dialog_info": "1. Купить воды\n2. Выйти", "dialog_button1": "Выбрать"}
+        self.assertIsNone(tutorial.tutorial_dialog_choice(shop))
+        back = {"dialog_id": 5, "dialog_style": 2, "dialog_title": "Обучение",
+                "dialog_info": "1. Вернуться в обучение", "dialog_button1": "Выбрать"}
+        self.assertIsNone(tutorial.tutorial_dialog_choice(back))
+        self.assertIsNone(tutorial.tutorial_dialog_choice({"dialog_id": -1}))
+
+    def test_colour_codes_and_empty_tail(self):
+        dialog = {"dialog_id": 1, "dialog_style": 2,
+                  "dialog_info": "{FF0000}1. Перезапустить\n{00FF00}2. Прервать задание\n"}
+        self.assertEqual(tutorial.tutorial_dialog_choice(dialog), 1)
+
+
+class InSession(unittest.TestCase):
+    def test_presence_does_not_depend_on_quest_text(self):
+        # Mirrors Worker.in_session(): any world data means the bot is in game.
+        def in_session(position=None, task=None, seen=False, spawn=None, character=None):
+            return any(value is not None for value in (position, task, spawn, character)) or seen
+        self.assertTrue(in_session(position=[2742.06, -2445.18, 21.81]))
+        self.assertTrue(in_session(task="Подойти к дяде Славе"))
+        self.assertTrue(in_session(spawn=[1, 2, 3]))
+        self.assertFalse(in_session())
+
+
 class ShuffleSteps(unittest.TestCase):
     """Small steps relative to the character heading (0 = north, 90 = west)."""
 

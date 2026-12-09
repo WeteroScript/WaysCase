@@ -96,6 +96,8 @@ class Worker:
         self.tutorial_trace = deque(maxlen=80)
         self.skip_attempted = False
         self.skip_sent = False
+        self.dialog_answered = None
+        self.dialog_trace = deque(maxlen=20)
         self.skip_confirmation_attempted = False
         self.skip_error = False
         self.dialog_confirmation_sent = False
@@ -123,6 +125,19 @@ class Worker:
         self.next_label_scan = 0.0
 
     # -- reporting ---------------------------------------------------------
+    def in_session(self):
+        """True once the server feeds us world data (position, spawn menu, NPC).
+
+        Presence must not depend on the tutorial: a bot standing in front of
+        Дядя Слава with the quest open is in the game just as much as a bot
+        that already left the prologue.
+        """
+        return (self.server_position is not None
+                or self.tutorial_task is not None
+                or self.tutorial_seen
+                or self.spawn_options is not None
+                or self.character is not None)
+
     def note(self, message):
         with self.lock:
             self.events.append(clean_secret(message, self.password))
@@ -132,7 +147,7 @@ class Worker:
         if state is not None:
             self.state = state
         with self.lock:
-            in_world = self.state in ("authenticated", "submitted") and self.world_seen
+            in_world = self.state in ("authenticated", "submitted") and self.in_session()
             self.in_world = in_world
             summary = (self.state, in_world)
             if summary != getattr(self, "_last_state", None) or force:
@@ -158,6 +173,8 @@ class Worker:
                 "nearby_labels": self.nearby_labels,
                 "tutorial": self.tutorial_state,
                 "tutorial_task": self.tutorial_task,
+                "tutorial_skip": {"attempted": self.skip_attempted, "sent": self.skip_sent,
+                                  "error": self.skip_error, "answered": self.dialog_answered is not None},
                 "tutorial_trace": list(self.tutorial_trace)[-30:],
                 "spawn_options": self.spawn_options,
                 "control_result": self.control_result,
@@ -362,34 +379,66 @@ class Worker:
 
     # -- tutorial / skip ---------------------------------------------------
     def skip_tutorial(self, api, auth_state):
-        """The 'Авто'/'Сущест' skip: /stopq then 'Прекратить обучение?' confirm."""
-        if self.mode not in ("auto", "existing", "keepalive") or self.tutorial_seen is False:
+        """Bbot order, exactly: /stopq → «Управление заданием» → «Прервать задание».
+
+        The management dialog is a list (style 2). Its rows are matched by
+        meaning, so a Portuguese client («Interromper conclusão») works too.
+        """
+        if self.mode not in ("auto", "existing", "keepalive"):
             return
         if auth_state not in ("submitted", "authenticated"):
             return
-        if not self.skip_attempted:
+        dialog = api.GetDialog()
+        opened = isinstance(dialog, dict) and dialog.get("dialog_id") not in (None, -1, 65535)
+        # -- step 1: ask the server to stop the quest -------------------------
+        if not self.skip_attempted and opened:
             self.skip_attempted = True
             try:
                 api.sendchat("/stopq")
-                self.note("Пролог: команда /stopq передана движку; результат не подтверждён")
+                self.note("Пропуск: /stopq отправлено")
             except Exception as exc:
                 self.skip_error = True
-                self.note("Пролог: ошибка отправки /stopq (" + type(exc).__name__ + ")")
+                self.note("Пропуск: ошибка /stopq (" + type(exc).__name__ + ")")
             return
-        if self.skip_sent or self.skip_confirmation_attempted or self.tutorial_state != "waiting_quest":
+        # -- step 2/3: answer the dialog the server opens --------------------
+        if not opened:
             return
-        dialog = api.GetDialog()
-        if not tutorial.is_tutorial_confirmation(dialog):
+        identity = (dialog.get("dialog_id"), dialog.get("dialog_style"),
+                    hash(str(dialog.get("dialog_info"))), hash(str(dialog.get("dialog_title"))))
+        if self.dialog_answered == identity:
             return
-        self.skip_confirmation_attempted = True
+        row = tutorial.tutorial_dialog_choice(dialog)
+        if row is None:
+            if not self.skip_attempted:
+                # No management list yet: this is the first dialog, send /stopq.
+                self.skip_attempted = True
+                try:
+                    api.sendchat("/stopq")
+                    self.note("Пропуск: /stopq отправлено (диалог " + str(dialog.get("dialog_id")) + ")")
+                except Exception as exc:
+                    self.skip_error = True
+                    self.note("Пропуск: ошибка /stopq (" + type(exc).__name__ + ")")
+            else:
+                self.dialog_trace.append("Диалог не похож на управление заданием: "
+                                         + str(dialog.get("dialog_title"))[:60])
+            return
+        self.dialog_answered = identity
+        rows = tutorial.dialog_rows(dialog)
         try:
-            sent = bool(api.SendDialogResponse(r=1, i=""))
+            if row >= 0 and dialog.get("dialog_style") in (2, 4, 5):
+                sent = bool(api.SendDialogResponse(r=1, l=row))
+            else:
+                sent = bool(api.SendDialogResponse(r=1, i=""))
             self.skip_sent = sent
-            self.note("Пролог: подтверждение «Прекратить» передано движку" if sent
-                      else "Пролог: подтверждение не отправлено")
+            self.note("Пропуск: выбран пункт «" + (rows[row] if row < len(rows) else str(row))
+                      + "» — " + ("отправлено" if sent else "не отправлено"))
+            self.dialog_trace.append("Ответ на диалог: " + str(row) + " отдан движку")
         except Exception as exc:
             self.skip_error = True
-            self.note("Пролог: ошибка подтверждения («" + type(exc).__name__ + "»)")
+            self.dialog_trace.append("Ошибка ответа на диалог: " + type(exc).__name__)
+        # A second confirmation (RU client) is a normal style-0 dialog with
+        # «Прекратить»: handled on the next tick because the dialog changes.
+        return
 
     def tutorial_tick(self, api, auth_state):
         if auth_state not in ("submitted", "authenticated"):

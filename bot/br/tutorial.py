@@ -13,6 +13,16 @@ def normalize(text):
 
 
 SLAVA_TASKS = {"подойти к дяде славе", "вернуться к дяде славе"}
+# Any task that means the FTUE is running: used to mark "in world" and to
+# show the tutorial stage in the panel even when the exact string differs.
+FTUE_WORDS = ("дяде славе", "дядя слава", "обучени", "пролог", "киоск", "шахт", "парковк")
+# «Управление заданием» (gerenciamento da tarefa) is the dialog shown after
+# /stopq: it lists rows such as «Перезапустить задание с checkpoint» and
+# «Прервать задание». The player's client may be in Portuguese, so every
+# row is matched by meaning, not by language.
+INTERRUPT_WORDS = ("прервать", "прекратить", "отменить", "interromper", "cancel", "abort", "stop")
+RESTART_WORDS = ("перезапустить", "начать заново", "reiniciar", "restart")
+TEACHING_WORDS = ("вернуться в обучение", "продолжить обучение", "возобновить обучение")
 WALK_TASKS = SLAVA_TASKS | {
     "перекусить в уличном киоске",
     "подойти к парковке автомобилей",
@@ -52,29 +62,54 @@ def walk_target(task, checkpoint, position, sync_state, frozen):
     return point
 
 
+SLAVA_LABEL = "дядя слава подойдите для взаимодействия"
+
+
+def slava_label(labels):
+    """Position of the «дядя слава» interaction label, whatever else is around."""
+    for label in labels or []:
+        if normalize(label.get("text")) == SLAVA_LABEL:
+            point = label.get("position")
+            if isinstance(point, (tuple, list)) and len(point) == 3:
+                return tuple(point)
+    for label in labels or []:
+        text = normalize(label.get("text"))
+        if "дядя слава" in text:
+            point = label.get("position")
+            if isinstance(point, (tuple, list)) and len(point) == 3:
+                return tuple(point)
+    return None
+
+
 def slava_marker(icons, labels):
-    matches = [label["position"] for label in labels
-               if normalize(label["text"]) == "дядя слава подойдите для взаимодействия"]
-    if len(matches) != 1:
+    """Blip 85 (or the label itself) marks where Дядя Слава stands."""
+    label_point = slava_label(labels)
+    if label_point is None:
         return None
     candidates = []
-    for marker in icons.values():
-        if marker.get("type") != 85 or marker.get("style") != 0:
+    for marker in (icons or {}).values():
+        if marker.get("type") != 85:
             continue
         point = marker.get("position")
         if not isinstance(point, (tuple, list)) or len(point) != 3:
             continue
         if not all(type(v) in (float, int) and math.isfinite(v) for v in point):
             continue
-        if math.dist(point, matches[0]) <= 4:
-            candidates.append(point)
-    if len(candidates) != 1:
-        return None
-    return candidates[0], matches[0]
+        if math.dist(point, label_point) <= 12:
+            candidates.append(tuple(point))
+    if candidates:
+        return min(candidates, key=lambda point: math.dist(point, label_point)), label_point
+    # No usable blip: the label itself is the person, so walk to it.
+    return label_point, label_point
+
+
+def is_ftue_task(task):
+    text = normalize(task)
+    return bool(text) and any(word in text for word in FTUE_WORDS)
 
 
 def slava_map_target(task, icons, labels, position, sync_state, frozen):
-    if normalize(task) not in SLAVA_TASKS:
+    if not is_ftue_task(task):
         return None
     match = slava_marker(icons, labels)
     if match is None:
@@ -96,6 +131,58 @@ def slava_interaction_ready(task, icons, labels, position):
     if not all(type(v) in (float, int) and math.isfinite(v) for v in position):
         return False
     return math.dist(position, point) <= 1.0
+
+
+def dialog_rows(dialog):
+    """Rows of a list dialog (styles 2/4/5), cleaned of colours and tabs."""
+    if not isinstance(dialog, dict):
+        return []
+    info = str(dialog.get("dialog_info") or "").replace("\r\n", "\n")
+    raw = info.split("\n")
+    while raw and not raw[-1].strip():
+        raw.pop()
+    if int(dialog.get("dialog_style") or 0) == 5 and raw:
+        raw = raw[1:]
+    rows = []
+    for line in raw:
+        text = re.sub(r"\{[0-9A-Fa-f]{6,8}\}", "", line.split("\t", 1)[0])
+        rows.append(" ".join(text.split()))
+    return rows
+
+
+def tutorial_dialog_choice(dialog):
+    """Which row of a tutorial-management dialog to press, as a 0-based index.
+
+    Returns None when the dialog is not a task-management list or nothing in
+    it looks safe. «Прервать задание»/«Interromper conclusão» wins; a restart
+    is only used when there is no interrupt row. Anything offering to go back
+    into teaching is never pressed.
+    """
+    if not isinstance(dialog, dict) or dialog.get("dialog_id") in (None, -1, 65535):
+        return None
+    style = dialog.get("dialog_style")
+    if style not in (2, 4, 5):
+        return None
+    rows = dialog_rows(dialog)
+    if not rows:
+        return None
+
+    def indexes(words):
+        found = []
+        for index, row in enumerate(rows):
+            low = row.casefold()
+            if any(word in low for word in words):
+                found.append(index)
+        return found
+
+    teaching = set(indexes(TEACHING_WORDS))
+    for index in indexes(INTERRUPT_WORDS):
+        if index not in teaching:
+            return index
+    for index in indexes(RESTART_WORDS):
+        if index not in teaching:
+            return index
+    return None
 
 
 def is_tutorial_confirmation(dialog):

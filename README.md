@@ -55,6 +55,13 @@ Panel sections:
 - **Database writes** are serialised through `lib/br-atomic.mjs`: one writer at
   a time, a unique temp file per write and an atomic rename, so parallel saves
   (for example «Остановить всех» stopping several bots) cannot collide.
+- **Авто**: asks how many bots to start (1–500), then the endpoint. Accounts
+  start one every 5 seconds, so the server never receives 500 registrations at
+  once; the message shows «Запущено N из M» and can be stopped at any time.
+  Each account registers itself and skips the tutorial: `/stopq`, then the
+  «Управление заданием» list → «Прервать задание». Rows are matched by meaning,
+  so a Portuguese client («Gerenciamento da tarefa» → «Interromper conclusão»)
+  works too.
 - **MassReg**: IP and port, then registers accounts one at a time. Each
   worker exits as soon as the server accepts the registration; the account is
   saved immediately and the next one starts only after that. The message

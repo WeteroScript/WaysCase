@@ -8,7 +8,8 @@ Add to WaysCase (branch `arena/564c89b9-wayscase`, branched from main `f6d88cc`)
   from Bbot branch `arena/20fb4aa5-bbot`.
 - Two account types: **Авто** (registers a new character, skips «дядя Слава») and
   **Существующий** (login by IP/port + `Nick_Name Pass` pairs, skips the tutorial
-  when present, random 5-step walk every 10 minutes).
+  when present, one 2–4 m step forward/back/left/right and a `!` in chat every
+  10 minutes).
 - Status and settings sections with full management; proxies removed from
   settings, everything else kept.
 - Reconnect loop: an account that drops out is logged in again until it connects.

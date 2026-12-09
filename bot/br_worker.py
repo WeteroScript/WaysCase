@@ -32,12 +32,13 @@ sys.path.insert(0, str(ROOT / "br"))
 
 import engine  # noqa: E402
 import tutorial  # noqa: E402
+import shuffle  # noqa: E402
 import chatmatch  # noqa: E402
 from tutorial import normalize  # noqa: E402
 
 INTERVAL = float(os.environ.get("BR_KEEPALIVE_SECONDS") or 600)
-WALK_STEPS = 5
-WALK_STEP_METERS = 20.0
+SHUFFLE_MIN_METERS = 2.0
+SHUFFLE_MAX_METERS = 4.0
 
 
 def now_iso():
@@ -170,8 +171,9 @@ class Worker:
                 "engine_log": list(self.engine_log)[-24:],
                 "screen_text": [f"{k}: {v}" for k, v in self.screen.items() if v],
                 "screen_buttons": [f"{k}: {label}" for k, labels in self.buttons.items() for label in labels][:50],
-                "random_walk": {"every": INTERVAL, "last": self.last_random_walk,
-                                "next_in": max(0, int(self.next_walk - time.monotonic()))},
+                "shuffle": {"every": INTERVAL, "last": self.last_random_walk,
+                            "next_in": max(0, int(self.next_walk - time.monotonic())),
+                            "chat": shuffle.PING_TEXT},
                 "updated_at": now_iso(),
             }
             atomic_write(self.run_dir / "status.json", json.dumps(details, ensure_ascii=False))
@@ -473,47 +475,45 @@ class Worker:
                 self.tutorial_state = "walk_failed"
                 self.tutorial_trace.append("Ошибка движения: " + type(exc).__name__)
 
-    # -- random walk (Сущест / keepalive) ----------------------------------
+    # -- shuffle steps + "!" (Сущест / keepalive) ---------------------------
     def random_walk_tick(self, api, auth_state):
+        """One small forward/back/left/right step, then "!" in chat, every INTERVAL."""
         if self.mode != "keepalive" or auth_state not in ("submitted", "authenticated"):
             return
         if self.stopping or time.monotonic() < self.next_walk:
             return
         self.next_walk = time.monotonic() + INTERVAL
+        self.last_random_walk = {"at": now_iso(), "result": "шаг не выполнен"}
         if self.frozen is True or api.getbotsyncstate() != "onfoot":
             self.last_random_walk = {"at": now_iso(), "result": "пропущено: управление заблокировано или не пешком"}
-            return
-        try:
-            position = api.getbotposition()
-            if not isinstance(position, (list, tuple)) or len(position) != 3:
-                raise ValueError("нет позиции")
-            start = tuple(float(v) for v in position)
-            if not all(math.isfinite(v) for v in start):
-                raise ValueError("позиция не конечна")
-        except Exception as exc:
-            self.last_random_walk = {"at": now_iso(), "result": "пропущено: " + str(exc)}
-            return
-        target = None
-        for _attempt in range(5):
-            angle = (int.from_bytes(os.urandom(4), "big") % 36000) / 100.0 * math.pi / 180.0
-            step = WALK_STEP_METERS * WALK_STEPS
-            candidate = (start[0] + math.cos(angle) * step, start[1] + math.sin(angle) * step, start[2])
-            if all(math.isfinite(v) for v in candidate):
-                target = candidate
-                break
-        if target is None:
-            self.last_random_walk = {"at": now_iso(), "result": "пропущено: не удалось выбрать направление"}
-            return
-        try:
-            movement = api.MoveToCoord(*target, mode="walk", stop_on_dialog=True)
-            self.last_random_walk = {"at": now_iso(), "result": "запрошено",
-                                     "movement_id": movement,
-                                     "from": [round(v, 2) for v in start],
-                                     "to": [round(v, 2) for v in target]}
-            self.note(f"Случайный маршрут: 5 шагов в точку {tuple(round(v, 1) for v in target)}, ID {movement}")
-        except Exception as exc:
-            self.last_random_walk = {"at": now_iso(), "result": "ошибка: " + type(exc).__name__}
-            self.note("Случайный маршрут не запущен: " + type(exc).__name__)
+        else:
+            try:
+                position = api.getbotposition()
+                rotation = api.getbotrotation()
+                distance = SHUFFLE_MIN_METERS + (int.from_bytes(os.urandom(2), "big") % 201) / 100.0
+                direction = shuffle.DIRECTIONS[int.from_bytes(os.urandom(1), "big") % len(shuffle.DIRECTIONS)]
+                target = shuffle.step_target(position, shuffle.normalize_rotation(rotation), direction, distance)
+                if target is None:
+                    raise ValueError("нет позиции или поворота")
+                movement = api.MoveToCoord(*target, mode="walk", stop_on_dialog=True)
+                self.last_random_walk = {
+                    "at": now_iso(), "result": "шаг запрошен", "direction": direction,
+                    "distance": round(distance, 2), "movement_id": movement,
+                    "from": [round(float(v), 2) for v in position],
+                    "to": [round(v, 2) for v in target],
+                }
+                self.note(f"Шаг {direction} на {distance:.1f} м, ID {movement}")
+            except Exception as exc:
+                self.last_random_walk = {"at": now_iso(), "result": "ошибка: " + type(exc).__name__}
+                self.note("Шаг не выполнен: " + type(exc).__name__)
+        if self.world_seen:
+            try:
+                api.sendchat(shuffle.PING_TEXT)
+                self.last_random_walk["chat"] = shuffle.PING_TEXT
+                self.note("В чат отправлено: " + shuffle.PING_TEXT)
+            except Exception as exc:
+                self.last_random_walk["chat_error"] = type(exc).__name__
+                self.note("Сообщение «!» не отправлено: " + type(exc).__name__)
 
     def spawn_request_tick(self, api):
         request = self.run_dir / "spawn_request.json"

@@ -50,7 +50,8 @@ Panel sections:
   (same `/stopq` + "Прекратить обучение?" confirmation as Bbot).
 - **Аккаунты → Существующий**: IP and port, then pairs
   `Nick_Name Pass Nick_Name Pass`; each account logs in, skips the tutorial if
-  it is present, and takes a random five-step walk every 10 minutes.
+  it is present, and every 10 minutes takes one small 2–4 m step in the
+  character's own forward/back/left/right direction and writes `!` to chat.
 - **MassReg**: IP and port, then registers accounts one at a time. Each
   worker exits as soon as the server accepts the registration; the account is
   saved immediately and the next one starts only after that. "Остановить и
@@ -58,7 +59,7 @@ Panel sections:
   accounts.
 - **Статус**: per-bot state, character, random-walk timer, events, logs, chat,
   walking, halt, follow, text repeat, spawn menu and stop.
-- **Настройки**: concurrency limit, random-walk interval, auto-chat texts and
+- **Настройки**: concurrency limit, step/`!` interval, auto-chat texts and
   the manual client version for the four version-checking servers. Proxies are
   intentionally absent; every client connects directly.
 

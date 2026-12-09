@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT / "bot" / "br"))
 import tutorial  # noqa: E402
 import chatmatch  # noqa: E402
 import engine  # noqa: E402
+import shuffle  # noqa: E402
 
 
 class Tutorial(unittest.TestCase):
@@ -98,16 +99,45 @@ class EngineHelpers(unittest.TestCase):
             self.assertIsNone(engine.override_value())
 
 
-class RandomWalkMath(unittest.TestCase):
-    def test_candidate_stays_finite(self):
-        import os
-        import random
-        for _ in range(100):
-            angle = (random.randint(0, 35999) / 100.0) * math.pi / 180.0
-            start = (1000.0, -2000.0, 20.0)
-            candidate = (start[0] + math.cos(angle) * 100.0, start[1] + math.sin(angle) * 100.0, start[2])
-            self.assertTrue(all(math.isfinite(value) for value in candidate))
-            self.assertAlmostEqual(math.dist(start[:2], candidate[:2]), 100.0, places=6)
+class ShuffleSteps(unittest.TestCase):
+    """Small steps relative to the character heading (0 = north, 90 = west)."""
+
+    def test_north_heading(self):
+        x, y, z = shuffle.step_target((10.0, 20.0, 5.0), 0.0, "вперёд", 3.0)
+        self.assertAlmostEqual(x, 10.0, places=6)
+        self.assertAlmostEqual(y, 23.0, places=6)
+        self.assertEqual(z, 5.0)
+        x, y, _ = shuffle.step_target((10.0, 20.0, 5.0), 0.0, "назад", 3.0)
+        self.assertAlmostEqual(y, 17.0, places=6)
+
+    def test_side_steps_follow_heading(self):
+        # heading 0: left is west (-X), right is east (+X)
+        x, y, _ = shuffle.step_target((0.0, 0.0, 0.0), 0.0, "влево", 2.0)
+        self.assertAlmostEqual(x, -2.0, places=6)
+        x, y, _ = shuffle.step_target((0.0, 0.0, 0.0), 0.0, "вправо", 2.0)
+        self.assertAlmostEqual(x, 2.0, places=6)
+        # heading 90 (west): forward is -X
+        x, y, _ = shuffle.step_target((0.0, 0.0, 0.0), 90.0, "вперёд", 2.0)
+        self.assertAlmostEqual(x, -2.0, places=6)
+        self.assertAlmostEqual(y, 0.0, places=6)
+
+    def test_distance_and_rejects(self):
+        for direction in shuffle.DIRECTIONS:
+            target = shuffle.step_target((1.0, 2.0, 3.0), 47.0, direction, 3.5)
+            self.assertAlmostEqual(math.dist((1.0, 2.0), target[:2]), 3.5, places=6)
+            self.assertEqual(target[2], 3.0)
+        self.assertIsNone(shuffle.step_target((0.0, 0.0, 0.0), 0.0, "вбок", 2.0))
+        self.assertIsNone(shuffle.step_target((0.0, 0.0, 0.0), 0.0, "вперёд", 0))
+        self.assertIsNone(shuffle.step_target((0.0, 0.0, 0.0), 0.0, "вперёд", float("nan")))
+        self.assertIsNone(shuffle.step_target((0.0, 0.0), 0.0, "вперёд", 2.0))
+        self.assertIsNone(shuffle.step_target(("a", 0, 0), 0.0, "вперёд", 2.0))
+
+    def test_rotation_normalisation(self):
+        self.assertEqual(shuffle.normalize_rotation(370), 10.0)
+        self.assertEqual(shuffle.normalize_rotation(-10), 350.0)
+        self.assertEqual(shuffle.normalize_rotation(float("nan"), fallback=90), 90.0)
+        self.assertEqual(shuffle.normalize_rotation("bad", fallback=12), 12.0)
+        self.assertEqual(shuffle.PING_TEXT, "!")
 
 
 if __name__ == "__main__":

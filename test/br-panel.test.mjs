@@ -104,6 +104,14 @@ test('owner panel: /adm, MassReg start/stop, JSON delivery, settings limits', { 
   pushText('127.0.0.1 1');
   await sleep(1200);
   assert.match(lastText(), /Идёт регистрация/);
+  // The MassReg message must keep being edited while the run is going.
+  const liveEditsStart = calls.filter(call => call.method === 'editMessageText'
+    && String(call.payload.text).includes('MassReg')).length;
+  await sleep(3500);
+  const liveEditsEnd = calls.filter(call => call.method === 'editMessageText'
+    && String(call.payload.text).includes('MassReg')).length;
+  assert.ok(liveEditsEnd > liveEditsStart, `MassReg message refreshed (${liveEditsStart} -> ${liveEditsEnd})`);
+  assert.match(lastText(), /Попыток: [1-9]/);
 
   let health = await (await fetch(origin + '/health')).json();
   assert.equal(health.blackRussia.massreg.running, true);

@@ -54,7 +54,9 @@ Panel sections:
   character's own forward/back/left/right direction and writes `!` to chat.
 - **MassReg**: IP and port, then registers accounts one at a time. Each
   worker exits as soon as the server accepts the registration; the account is
-  saved immediately and the next one starts only after that. "Остановить и
+  saved immediately and the next one starts only after that. The message
+  re-draws itself every few seconds (`Создано аккаунтов`, `Попыток`, current
+  nick), so progress is visible without pressing anything. "Остановить и
   прислать JSON" stops the queue and sends `MassReg.json` with the created
   accounts.
 - **Статус**: per-bot state, character, random-walk timer, events, logs, chat,

@@ -28,6 +28,21 @@ test('MassReg stop finalises lastRun and delivers only registered accounts', { t
     await new Promise(resolve => setTimeout(resolve, 1000));
   }
   const live = massreg.status();
+  // Live status plumbing: the panel renderer is invoked on progress changes.
+  let renders = 0;
+  massreg.attachStatusHandler(() => { renders += 1; });
+  massreg.notify(true, 0);
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(renders, 1, 'progress hook invoked');
+  massreg.notify(false, 60000); // throttled
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(renders, 1, 'throttle suppresses rapid repeats');
+  massreg.startStatusTicker();
+  assert.ok(massreg.statusTimer, 'ticker armed for the live message');
+  massreg.stopStatusTicker();
+  assert.equal(massreg.statusTimer, null, 'ticker disarmed');
+  massreg.attachStatusHandler(null);
+
   assert.ok(live.attempts >= 1);
   const stopped = await massreg.stop();
   assert.equal(state.br.massreg.run, null);

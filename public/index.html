@@ -111,6 +111,7 @@
   <div class="pick-grid" id="pickGrid"></div>
 </dialog>
 
+<button id="admButton" class="adm-button" hidden>🤖 Black Russia</button>
 <script src="/vendor/lottie-light-canvas-5.13.0.min.js"></script>
 <script src="/exchange.js"></script>
 <script type="module">
@@ -120,6 +121,19 @@ import { upgradeThreshold } from "/upgrade-odds.mjs";
   if (tg) { tg.ready(); tg.expand(); }
   const state = { catalogue: null, user: null, activeCase: null, busy: false };
   const $ = id => document.getElementById(id);
+
+  const adm = document.getElementById('admButton');
+  if (adm && tg) {
+    api('/api/adm').then(payload => {
+      if (!payload.owner) return;
+      adm.hidden = false;
+      adm.addEventListener('click', () => {
+        if (typeof tg.showAlert === 'function') {
+          tg.showAlert('Панель открывается командой /adm в чате с ботом.');
+        }
+      });
+    }).catch(() => {});
+  }
   const openingRequests = new Map();
   const esc = value => String(value == null ? '' : value).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
   const headers = () => {
@@ -409,5 +423,10 @@ import { upgradeThreshold } from "/upgrade-odds.mjs";
   init();
 })();
 </script>
+
+<style>
+.adm-button{position:fixed;right:14px;bottom:86px;z-index:40;border:0;border-radius:999px;padding:10px 16px;
+box-shadow:0 6px 18px rgba(0,0,0,.35);background:#1f6feb;color:#fff;font:600 14px/1 system-ui,sans-serif;cursor:pointer}
+</style>
 </body>
 </html>

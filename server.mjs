@@ -1,4 +1,9 @@
 import { presentGift } from './lib/gift-art.mjs';
+import { BrSupervisor } from './lib/br-supervisor.mjs';
+import { MassReg } from './lib/br-massreg.mjs';
+import { BrPanel } from './lib/br-panel.mjs';
+import { blankBots, upsertAccount } from './lib/br-store.mjs';
+import { installBrRuntime, brRuntime } from './lib/br-runtime.mjs';
 import { getMarket } from './lib/market.mjs';
 import { trade, sellBatch } from './lib/trades.mjs';
 import { buildCases, gifts, draw } from './lib/catalog.mjs';
@@ -41,12 +46,18 @@ const MIME = {
   '.ico': 'image/x-icon',
 };
 
+const BR_OWNER = (process.env.BR_OWNER_ID || '').trim();
 const telegramStatus = {
   state: BOT_TOKEN ? 'starting' : 'missing_token',
   enabled: Boolean(BOT_TOKEN),
   username: null,
   lastError: null,
+  ownerConfigured: Boolean(BR_OWNER),
 };
+
+let brSupervisor = null;
+let massreg = null;
+let brPanel = null;
 
 let database = { version: 1, users: {} };
 let writeQueue = Promise.resolve();
@@ -85,7 +96,9 @@ async function loadDatabase() {
     database = { version: 1, users: {} };
     await persistDatabase();
   }
-  log('info', 'Persistent collection database ready', 'file=' + DB_FILE + ' users=' + Object.keys(database.users).length);
+  blankBots(database);
+  log('info', 'Persistent collection database ready', 'file=' + DB_FILE + ' users=' + Object.keys(database.users).length
+    + ' brAccounts=' + database.br.accounts.length);
 }
 
 async function persistDatabase(snapshot = database) {
@@ -266,6 +279,12 @@ async function sendTelegramMessage(message) {
   const chatId = message.chat?.id;
   if (!chatId) return;
   const text = message.text || '';
+  if (/^\/adm(?:@[_a-zA-Z0-9]+)?(?:\s|$)/i.test(text)) {
+    if (brPanel && brPanel.isOwner(message.from)) {
+      await brPanel.handleUpdate({ message });
+    }
+    return;
+  }
   if (/^\/start(?:@[_a-zA-Z0-9]+)?(?:\s|$)/i.test(text)) {
     await telegramApi('sendMessage', {
       chat_id: chatId,
@@ -275,6 +294,14 @@ async function sendTelegramMessage(message) {
       },
       disable_web_page_preview: true,
     });
+    if (brPanel?.isOwner(message.from)) {
+      await telegramApi('sendMessage', {
+        chat_id: chatId,
+        text: 'Админ-панель Black Russia: /adm',
+        reply_markup: { inline_keyboard: [[{ text: '🤖 Black Russia', callback_data: 'br:menu' }]] },
+        disable_web_page_preview: true,
+      });
+    }
     log('info', 'Successfully replied to /start', 'chat_id=' + chatId);
   } else {
     await telegramApi('sendMessage', {
@@ -305,14 +332,17 @@ async function runTelegramPolling() {
     log('info', 'Telegram long polling started', 'timeout=25s');
     while (true) {
       try {
-        const updates = await telegramApi('getUpdates', { offset, timeout: 25, allowed_updates: ['message'] }, 40000);
+        const updates = await telegramApi('getUpdates', { offset, timeout: 25, allowed_updates: ['message', 'callback_query'] }, 40000);
         failures = 0;
         for (const update of updates) {
           offset = update.update_id + 1;
-          if (!update.message) continue;
-          log('info', 'Received Telegram message', 'update_id=' + update.update_id + ' command=' + (update.message.text || '').split(/\s/, 1)[0]);
+          if (!update.message && !update.callback_query) continue;
           try {
-            await sendTelegramMessage(update.message);
+            if (brPanel && await brPanel.handleUpdate(update)) continue;
+            if (update.message) {
+              log('info', 'Received Telegram message', 'update_id=' + update.update_id + ' command=' + (update.message.text || '').split(/\s/, 1)[0]);
+              await sendTelegramMessage(update.message);
+            }
           } catch (error) {
             log('error', 'Telegram message handler failed', error.stack || error.message);
           }
@@ -347,6 +377,12 @@ async function handleApi(req, res, url) {
       mode: 'collection',
       storage: 'persistent-json',
       telegramBot: telegramStatus,
+      blackRussia: brSupervisor ? {
+        accounts: database.br.accounts.length,
+        bots: Object.keys(database.br.supervisor.bots).length,
+        running: brSupervisor.activeCount(),
+        massreg: massreg?.status() || null,
+      } : { enabled: false },
     });
   }
 
@@ -354,6 +390,17 @@ async function handleApi(req, res, url) {
     const market = await getMarket();
     const catalogue = { cases: buildCases(market), gifts, market };
     return json(res, 200, { ok: true, ...catalogue });
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/adm') {
+    const identity = authFromRequest(req);
+    const runtime = brRuntime();
+    const owner = Boolean(runtime.ownerId) && identity.id === String(runtime.ownerId);
+    return json(res, owner ? 200 : 403, {
+      ok: owner,
+      owner,
+      panel: owner ? { command: '/adm', title: 'Black Russia' } : null,
+    });
   }
 
   if (req.method === 'GET' && url.pathname === '/api/me') {
@@ -506,7 +553,19 @@ function requestUrlForError(req) {
 server.listen(PORT, '0.0.0.0', () => {
   log('info', 'WaysCase server listening', 'port=' + server.address().port);
   databaseReady = loadDatabase()
-    .then(() => {
+    .then(async () => {
+      brSupervisor = new BrSupervisor({ state: database, save: () => persistDatabase(), log, appDir: APP_DIR, dataDir: DATA_DIR });
+      await brSupervisor.init();
+      massreg = new MassReg({
+        supervisor: brSupervisor, db: database, save: () => persistDatabase(), log,
+        upsertAccount,
+      });
+      brPanel = new BrPanel({
+        botToken: BOT_TOKEN, ownerId: BR_OWNER, supervisor: brSupervisor, massreg,
+        db: database, save: () => persistDatabase(), log,
+      });
+      if (!BR_OWNER) log('warn', 'Black Russia panel disabled: BR_OWNER_ID is not set');
+      installBrRuntime({ supervisor: brSupervisor, massreg, panel: brPanel, ownerId: BR_OWNER });
       void runTelegramPolling();
     })
     .catch(error => {

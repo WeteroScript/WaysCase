@@ -29,3 +29,54 @@ Use Node 20+, `node --test`, then `BOT_TOKEN=… WEBAPP_URL=https://… DATA_DIR
 Use the repository root as the build context, not `bot/`. The included Dockerfile starts `node server.mjs` directly. For a generated Node.js container, use Node 20 or later, `npm ci --omit=dev` to install and `npm start` to launch. There are no npm dependencies or frontend compilation steps; keep both `package.json` and `package-lock.json` in the deployment. A successful start serves `/health` on `PORT` (default `3000`).
 
 `GET /health`, `GET /api/catalog` are public. Authenticated routes: `GET /api/me`, `POST /api/claim-starter-stars`, `POST /api/open` (`caseId`, UUID `requestId`, market `version`, optional integer `quantity` from 1 to 5, default 1), `POST /api/sell` (`itemId`, `version`), `POST /api/sell-batch` (opening `requestId`, `version`), `POST /api/upgrade` (`itemId`, `targetId`, `version`). Replaying an opening, sale or upgrade does not charge or credit twice.
+
+## Black Russia panel (owner-only)
+
+The same bot answers the owner with an admin panel: `/start` shows an extra
+"🤖 Black Russia" button, `/adm` opens it directly. Set `BR_OWNER_ID` to the
+owner's numeric Telegram id; without it the panel is disabled and all other
+users keep the case Mini App only.
+
+Structure: `lib/br-panel.mjs` (menus, Telegram calls), `lib/br-supervisor.mjs`
+(one child process per account, reconnect loop), `lib/br-massreg.mjs`
+(sequential registration and JSON delivery), `lib/br-store.mjs` (accounts and
+settings inside `wayscase-state.json`), `bot/br_worker.py` (one game client)
+and `bot/br/engine.py` (pinned PyRakBR revision, build-version patch).
+
+Panel sections:
+
+- **Аккаунты → Авто**: asks for IP and port, generates a nick and a six-digit
+  password, registers the character, then skips the "Дядя Слава" tutorial
+  (same `/stopq` + "Прекратить обучение?" confirmation as Bbot).
+- **Аккаунты → Существующий**: IP and port, then pairs
+  `Nick_Name Pass Nick_Name Pass`; each account logs in, skips the tutorial if
+  it is present, and takes a random five-step walk every 10 minutes.
+- **MassReg**: IP and port, then registers accounts one at a time. Each
+  worker exits as soon as the server accepts the registration; the account is
+  saved immediately and the next one starts only after that. "Остановить и
+  прислать JSON" stops the queue and sends `MassReg.json` with the created
+  accounts.
+- **Статус**: per-bot state, character, random-walk timer, events, logs, chat,
+  walking, halt, follow, text repeat, spawn menu and stop.
+- **Настройки**: concurrency limit, random-walk interval, auto-chat texts and
+  the manual client version for the four version-checking servers. Proxies are
+  intentionally absent; every client connects directly.
+
+Bots that lose the connection are relaunched with the same account until the
+owner stops them. There is no automatic reconnect for MassReg workers.
+
+The panel relies on the pinned PyRakBR fork
+(`bot/br/engine.py`, revision `2aa048da`), downloaded into `data/br/engine` on
+first use; the container needs GitHub access once. Until a game build is
+actually logged in from this deployment, every offset in the engine is only
+"as in the pinned revision", not re-verified on today's Black Russia build.
+
+### Environment for the panel
+
+- `BR_OWNER_ID`: numeric Telegram id allowed to open the panel.
+
+### Docker
+
+Use `docker/Dockerfile`: it installs `python3` next to Node and copies `bot/`.
+The repository-root `Dockerfile` is the Mini App only and has no Python, so the
+panel will start but every worker exits immediately with "python3: not found".

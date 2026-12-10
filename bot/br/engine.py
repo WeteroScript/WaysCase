@@ -33,6 +33,21 @@ def ensure_dirs():
 def prepare_engine():
     """Download and unpack the pinned engine once; return its directory."""
     if (ENGINE_DIR / "bot.py").is_file():
+        # Older installs predate server_ips.txt and the CBT2 whitelist needs it.
+        if not (ENGINE_DIR / "server_ips.txt").is_file():
+            try:
+                with TemporaryDirectory(dir=BR_DIR) as directory:
+                    archive = Path(directory) / "ips.zip"
+                    with urllib.request.urlopen(ENGINE_URL, timeout=60) as response:
+                        archive.write_bytes(response.read(8 * 1024 * 1024 + 1))
+                    with ZipFile(archive) as zip_file:
+                        for entry in zip_file.infolist():
+                            parts = PurePosixPath(entry.filename).parts[1:]
+                            if not entry.is_dir() and parts == ("server_ips.txt",):
+                                (ENGINE_DIR / "server_ips.txt").write_bytes(zip_file.read(entry))
+                                break
+            except Exception:
+                pass
         return ENGINE_DIR
     ensure_dirs()
     with TemporaryDirectory(dir=BR_DIR) as directory:
@@ -48,7 +63,7 @@ def prepare_engine():
                 parts = PurePosixPath(entry.filename).parts[1:]
                 if entry.is_dir() or not parts or ".." in parts:
                     continue
-                if parts[0] not in {"core", "logic", "samp", "bot.py", "LICENSE"}:
+                if parts[0] not in {"core", "logic", "samp", "bot.py", "LICENSE", "server_ips.txt"}:
                     continue
                 target = source.joinpath(*parts)
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -98,7 +113,7 @@ def random_nick(ip, port, used):
 VERSION_URL = ("https://github.com/unfortprojects/brvercheck/raw/"
                "refs/heads/main/versions/cbt2.txt")
 CACHE_TTL = 12 * 3600
-FALLBACK = 1626
+FALLBACK = 1630
 JOIN_BUILD_OFFSET = 5
 RELEASE_VALUE = 1619
 VERSION_ENDPOINTS = {
@@ -128,7 +143,7 @@ def override_value():
         value = int(text)
     except ValueError:
         return None
-    return value if 1000 <= value <= 99999 else None
+    return value if 1000 <= value <= 999999 else None
 
 
 def set_override(text):
@@ -141,7 +156,7 @@ def set_override(text):
             pass
         return None
     value = int(cleaned)
-    if not 1000 <= value <= 99999:
+    if not 1000 <= value <= 999999:
         raise ValueError(value)
     _override_path().write_text(str(value))
     return value

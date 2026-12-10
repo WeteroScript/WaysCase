@@ -4,6 +4,11 @@ Run from the repository root:  python3 -m unittest bot.br.test_br_pure
 No network and no game client involved.
 """
 import math
+import struct
+import http.server
+import pathlib
+import tempfile
+import threading
 import sys
 import types
 import unittest
@@ -14,6 +19,7 @@ sys.path.insert(0, str(ROOT / "bot"))
 sys.path.insert(0, str(ROOT / "bot" / "br"))
 
 import tutorial  # noqa: E402
+import cbt2  # noqa: E402
 import chatmatch  # noqa: E402
 import engine  # noqa: E402
 import shuffle  # noqa: E402
@@ -147,6 +153,118 @@ class InSession(unittest.TestCase):
         self.assertTrue(in_session(task="Подойти к дяде Славе"))
         self.assertTrue(in_session(spawn=[1, 2, 3]))
         self.assertFalse(in_session())
+
+
+class Cbt2Entry(unittest.TestCase):
+    """CBT2 entry ported from Bbot `arena/7889ebbc-bbot`."""
+
+    def test_join_header_matches_official_client(self):
+        # Documented bytes from the CBT2 client: 864A8B6B015E06000000
+        header = cbt2.build_join_header(1630, platform=1, server_challenge=0x6B8B4567)
+        self.assertEqual(header.hex(), "864a8b6b015e06000000")
+        self.assertEqual(len(header), 10)
+        self.assertEqual(struct.unpack("<I", header[0:4])[0], 0x6B8B4567 ^ 0xFE1)
+        self.assertEqual(header[4], 1)
+        self.assertEqual(struct.unpack("<I", header[5:9])[0], 1630)
+        # Platform 2 uses the other mask and version.
+        p2 = cbt2.build_join_header(1547, platform=2, server_challenge=0x6B8B4567)
+        self.assertEqual(p2.hex(), "874a8b6b020b06000000")
+
+    def test_join_payload_layout(self):
+        payload = cbt2.encode_join_payload("Nick_Name", 1630, variant=0)
+        self.assertEqual(payload[:10].hex(), "864a8b6b015e06000000")
+        self.assertEqual(payload[10], len("Nick_Name"))
+        self.assertEqual(payload[11:], b"Nick_Name")
+        # Nick is truncated to the 32-byte protocol limit.
+        long_nick = cbt2.encode_join_payload("A" * 40, 1630)
+        self.assertEqual(long_nick[10], 32)
+
+    def test_version_endpoints(self):
+        self.assertTrue(cbt2.is_version_endpoint("80.66.82.19", 7040))
+        self.assertTrue(cbt2.is_version_endpoint("185.169.134.21", 5125))
+        self.assertTrue(cbt2.is_version_endpoint("80.66.82.51", 7041))
+        self.assertFalse(cbt2.is_version_endpoint("80.66.82.51", 5125))
+        self.assertFalse(cbt2.is_version_endpoint("bad", "x"))
+
+    def test_whitelist_hosts(self):
+        self.assertEqual(cbt2.resolve_whitelist_host("80.66.82.19", 7040), "red.blackrussia.online")
+        self.assertEqual(cbt2.resolve_whitelist_host("80.66.82.51", 5125), "bratsk.blackrussia.online")
+        # A known server keeps its own Host on any port, like Bbot.
+        self.assertEqual(cbt2.resolve_whitelist_host("80.66.82.51", 5126), "bratsk.blackrussia.online")
+        self.assertEqual(cbt2.resolve_whitelist_host("10.0.0.5", 7777), "red.blackrussia.online")
+        self.assertEqual(cbt2.resolve_whitelist_host("127.0.0.1", 7777), "red.blackrussia.online")
+
+    def test_server_ips_file_is_read(self):
+        with tempfile.TemporaryDirectory() as directory:
+            pathlib.Path(directory, "server_ips.txt").write_text(
+                "1.2.3.4:TULA\n# comment\n5.6.7.8:OMSK\n", encoding="utf-8")
+            names = cbt2.load_server_ips(directory)
+        self.assertEqual(names["1.2.3.4"], "TULA")
+        self.assertEqual(names["5.6.7.8"], "OMSK")
+        self.assertEqual(names["80.66.82.19"], "RED")
+
+    def test_device_identity_is_deterministic(self):
+        first = cbt2.derive_device_identity("1.2.3.4:5125:Nick_One")
+        second = cbt2.derive_device_identity("1.2.3.4:5125:Nick_One")
+        other = cbt2.derive_device_identity("1.2.3.4:5125:Nick_Two")
+        self.assertEqual(first, second)
+        self.assertNotEqual(first["id"], other["id"])
+        self.assertEqual(first["t"], 9)
+        self.assertEqual(len(first["id"]), 22)
+        self.assertTrue(first["id"][0] in "cdefghijklmnopqrstuvwxyz234567")
+
+    def test_variant_cycle(self):
+        state = cbt2.JoinVersion()
+        self.assertEqual(state.name(), "Android CBT (platform=1)")
+        state.advance()
+        self.assertEqual(state.name(), "Platform 2")
+        state.advance()
+        self.assertEqual(state.name(), "Android CBT (platform=1)")
+
+    def test_version_reject_detection(self):
+        for reason in (1, 3, 10):
+            self.assertTrue(cbt2.looks_like_version_reject(reason))
+        self.assertFalse(cbt2.looks_like_version_reject(2))
+        self.assertFalse(cbt2.looks_like_version_reject(4))
+        self.assertTrue(cbt2.looks_like_version_reject(None, "Несовместимая версия клиента"))
+
+    def test_whitelist_request_reaches_a_real_http_server(self):
+        server = http.server.HTTPServer(("127.0.0.1", 0), _WhitelistHandler)
+        _WhitelistHandler.received.clear()
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            ok, _prefix = cbt2.whitelist_ping(
+                "127.0.0.1", 7777, http_port=server.server_address[1], timeout=2.0)
+            self.assertTrue(ok)
+        finally:
+            server.shutdown()
+        request = _WhitelistHandler.received[0]
+        self.assertTrue(request.startswith("GET / HTTP/1.1"))
+        self.assertIn("Host: red.blackrussia.online", request)
+        self.assertIn("Dalvik/2.1.0", request)
+
+    def test_whitelist_reports_failure_when_nothing_listens(self):
+        ok, _prefix = cbt2.whitelist_ping("127.0.0.1", 7777, http_port=1, timeout=0.3)
+        self.assertFalse(ok)
+
+    def test_user_agent_is_stable_per_account(self):
+        first = cbt2.derive_user_agent("1.2.3.4:5125:Nick")
+        self.assertEqual(first, cbt2.derive_user_agent("1.2.3.4:5125:Nick"))
+        self.assertTrue(first.startswith("Dalvik/2.1.0 (Linux; U; Android"))
+
+
+class _WhitelistHandler(http.server.BaseHTTPRequestHandler):
+    received = []
+
+    def do_GET(self):  # noqa: N802 - stdlib handler name
+        _WhitelistHandler.received.append(
+            f"GET {self.path} HTTP/1.1\nHost: {self.headers.get('Host')}\nUA: {self.headers.get('User-Agent')}")
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"ok")
+
+    def log_message(self, *_args):
+        pass
 
 
 class ShuffleSteps(unittest.TestCase):

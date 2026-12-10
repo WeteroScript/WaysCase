@@ -69,6 +69,16 @@ Panel sections:
   nick), so progress is visible without pressing anything. "Остановить и
   прислать JSON" stops the queue and sends `MassReg.json` with the created
   accounts.
+- **CBT2 entrance** (ported from Bbot `arena/7889ebbc-bbot`): for the test
+  servers (`80.66.82.19:7030|7040`, `185.169.134.20|21:5125` and any
+  non-standard port) the worker sends the HTTP Anti-DDoS whitelist
+  (`GET /` with `Host: <server>.blackrussia.online`) before RakNet, packs the
+  exact 10-byte `RPC_CLIENT_JOIN` header (`challenge = server_challenge ^ 0xFE1`,
+  `platform = 1`, build 1630 from brvercheck with a 1630 fallback) and answers
+  the server's `screenId=99` with deterministic per-account Android telemetry
+  (`t: 9`). A version kick (1/3/10) switches the join profile
+  (platform 1 → platform 2) on the next reconnect. The bot card shows
+  `🎯 CBT2: версия … профиль … whitelist …`.
 - **Статус**: per-bot state, character, random-walk timer, events, logs, chat,
   walking, halt, follow, text repeat, spawn menu and stop.
 - **Настройки**: concurrency limit, step/`!` interval, auto-chat texts and

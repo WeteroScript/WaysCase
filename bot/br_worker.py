@@ -34,6 +34,7 @@ import engine  # noqa: E402
 import tutorial  # noqa: E402
 import shuffle  # noqa: E402
 import chatmatch  # noqa: E402
+import cbt2  # noqa: E402
 from tutorial import normalize  # noqa: E402
 
 INTERVAL = float(os.environ.get("BR_KEEPALIVE_SECONDS") or 600)
@@ -102,6 +103,12 @@ class Worker:
         self.skip_error = False
         self.dialog_confirmation_sent = False
         self.spawn_options = None
+        self.cbt2 = {
+            "enabled": False, "version": None, "source": None,
+            "variant": None, "whitelist": None, "telemetry": False,
+            "rejections": 0,
+        }
+        self.cbt2_state = cbt2.JoinVersion()
         self.control_result = None
         self.players_view = None
         self.inventory = None
@@ -188,6 +195,7 @@ class Worker:
                 "engine_log": list(self.engine_log)[-24:],
                 "screen_text": [f"{k}: {v}" for k, v in self.screen.items() if v],
                 "screen_buttons": [f"{k}: {label}" for k, labels in self.buttons.items() for label in labels][:50],
+                "cbt2": dict(self.cbt2),
                 "shuffle": {"every": INTERVAL, "last": self.last_random_walk,
                             "next_in": max(0, int(self.next_walk - time.monotonic())),
                             "chat": shuffle.PING_TEXT},
@@ -361,6 +369,15 @@ class Worker:
                        10: "Отказ сервера (проверка версии/полей join)"}
             record_failure("connection_rejected", "CONNECTION_REJECTED",
                            f"{reason_code}: {reasons.get(reason_code, 'Неизвестный код отказа')}")
+            with worker.lock:
+                if cbt2.looks_like_version_reject(reason_code) and worker.cbt2.get("enabled"):
+                    worker.cbt2["rejections"] = worker.cbt2.get("rejections", 0) + 1
+                    if worker.cbt2["rejections"] <= len(cbt2.JOIN_VARIANTS):
+                        worker.cbt2_state.advance()
+                        worker.cbt2["variant"] = worker.cbt2_state.name()
+                        worker.cbt2["next_variant"] = worker.cbt2_state.index
+                    worker.note("CBT2: сервер отклонил версию — следующий профиль "
+                                + worker.cbt2_state.name())
 
         @emitter.on("onServerTimeout", sync=True)
         def on_server_timeout(api, elapsed, timeout):
@@ -741,6 +758,25 @@ class Worker:
 
         self.install_engine()
         engine.install_version_patch(self.ip, self.port, note=self.engine_log.append)
+        # -- CBT2 entry: whitelist Host, exact join header, device telemetry --
+        self.cbt2["enabled"] = cbt2.is_version_endpoint(self.ip, self.port)
+        version = None
+        if self.cbt2["enabled"]:
+            version, source = cbt2.version_for_endpoint(engine, self.ip, self.port)
+            self.cbt2.update({
+                "version": version, "source": source,
+                "variant": self.cbt2_state.name(),
+                "whitelist": cbt2.resolve_whitelist_host(self.ip, self.port),
+            })
+            installed = cbt2.install_version_patch(
+                engine, self.ip, self.port, version, self.cbt2_state, note=self.engine_log.append,
+            )
+            self.note(f"CBT2: версия клиента {version} ({source}), профиль "
+                      f"{self.cbt2_state.index + 1}/{len(cbt2.JOIN_VARIANTS)} "
+                      f"«{self.cbt2_state.name()}», whitelist Host: {self.cbt2['whitelist']}"
+                      + ("" if installed else " — патч join не применился"))
+        else:
+            engine.install_version_patch(self.ip, self.port, note=self.engine_log.append)
 
         bot = HeadlessBot(
             self.ip, self.port, self.nick,
@@ -750,6 +786,15 @@ class Worker:
             registration=RegistrationConfig(enabled=True, password=self.password),
         )
         self.bot = bot
+        if self.cbt2["enabled"]:
+            from logic.events import emitter
+            cbt2.install_session_join(engine, bot.session, self.ip, self.port, version,
+                                      self.cbt2_state, note=self.engine_log.append)
+            cbt2.configure_session(bot.session, self.ip, self.port,
+                                   seed=f"{self.ip}:{self.port}:{self.nick}",
+                                   engine_dir=engine.ENGINE_DIR, emitter=emitter,
+                                   note=self.note)
+            self.cbt2["telemetry"] = True
 
         def on_stop(_signum, _frame):
             self.stopping = True
